@@ -71,14 +71,17 @@ docker compose -f docker/docker-compose.yml up -d
 
 The `migration` service applies new migrations on startup. `up` is idempotent.
 
+### PostgreSQL data directory (19)
+
+Compose runs `postgres:19-alpine`.
+
+- Default `PGDATA` is `/var/lib/postgresql/19/docker`.
+- The named volume is mounted at `/var/lib/postgresql` (`postgres-data` in `docker-compose.yml`, `postgres-dev-data` in `docker-compose.dev.yml`). There is no bind mount.
+- A mount at `/var/lib/postgresql/data` is rejected even when the volume is empty.
+
 ### PostgreSQL 16 to 18
 
-The official `postgres:18` image moved its data directory.
-
-- Default `PGDATA` is `/var/lib/postgresql/18/docker`.
-- Persist the volume at `/var/lib/postgresql`. A mount at `/var/lib/postgresql/data` is rejected even when the volume is empty.
-
-The Compose files use that mount. An existing PostgreSQL 16 volume (`discord_forum_todo_postgres-data`) cannot be reused by 18. Major versions do not start in place; dump with `pg_dump` and restore into a new 18 data directory.
+The official `postgres:18` image moved its data directory to `/var/lib/postgresql/18/docker` and declared `VOLUME /var/lib/postgresql`. An existing PostgreSQL 16 volume (`discord_forum_todo_postgres-data`) cannot be reused by 18. Major versions do not start in place.
 
 1. Dump while the 16 container is still running.
 
@@ -99,6 +102,32 @@ docker volume rm discord_forum_todo_postgres-data
 docker compose -f docker/docker-compose.yml up -d
 docker exec -i discord_forum_todo-postgres-1 psql -U bot -d discord_forum_todo < backup.sql
 ```
+
+### PostgreSQL 18 to 19
+
+The volume mount stays `/var/lib/postgresql`. Postgres 19 does not open `/var/lib/postgresql/18/docker`. If that directory is still in the volume, `postgres:19-alpine` exits and does not create a new cluster.
+
+1. Dump while the 18 container is still running.
+
+```bash
+docker exec -t discord_forum_todo-postgres-1 pg_dump -U bot -d discord_forum_todo > backup.sql
+```
+
+2. Stop the stack and remove the old volume after you have checked the dump. Leaving `18/docker` in the volume makes 19 exit. The dev stack uses `discord_forum_todo_dev_postgres-dev-data` instead of `discord_forum_todo_postgres-data`.
+
+```bash
+docker compose -f docker/docker-compose.yml down
+docker volume rm discord_forum_todo_postgres-data
+```
+
+3. Start 19 and restore. A dump taken with the default `standard_conforming_strings = on` loads into 19.
+
+```bash
+docker compose -f docker/docker-compose.yml up -d
+docker exec -i discord_forum_todo-postgres-1 psql -U bot -d discord_forum_todo < backup.sql
+```
+
+`pg_upgrade` is the other supported path. It needs both major versions and the same `/var/lib/postgresql` mount. Dump and restore is the procedure this guide uses.
 
 ## 7. Logs and metrics
 

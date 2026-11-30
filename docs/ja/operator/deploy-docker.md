@@ -71,14 +71,17 @@ docker compose -f docker/docker-compose.yml up -d
 
 マイグレーションは `migration` サービスが起動時に自動適用します。`up` が冪等なので何度実行しても安全です。
 
+### PostgreSQL のデータディレクトリ（19）
+
+Compose は `postgres:19-alpine` を使います。
+
+- 既定の `PGDATA` は `/var/lib/postgresql/19/docker` です。
+- 名前付きボリュームを `/var/lib/postgresql` にマウントします（`docker-compose.yml` は `postgres-data`、`docker-compose.dev.yml` は `postgres-dev-data`）。バインドマウントはありません。
+- `/var/lib/postgresql/data` へマウントしたままだと、空のボリュームでもコンテナは起動を拒否します。
+
 ### PostgreSQL 16 から 18 へ
 
-公式 `postgres:18` イメージはデータの置き場所が変わっています。
-
-- 既定の `PGDATA` は `/var/lib/postgresql/18/docker` です。
-- 永続化ボリュームは `/var/lib/postgresql` にマウントします。`/var/lib/postgresql/data` へマウントしたままだと、空のボリュームでもコンテナは起動を拒否します。
-
-Compose ファイルはこのマウントに合わせています。既存の PostgreSQL 16 ボリューム（`discord_forum_todo_postgres-data`）は 18 では再利用できません。メジャーバージョンをまたぐインプレース起動はできず、`pg_dump` してから新しい 18 のデータディレクトリへリストアします。
+公式 `postgres:18` イメージはデータディレクトリを `/var/lib/postgresql/18/docker` に移し、`VOLUME /var/lib/postgresql` を宣言しています。既存の PostgreSQL 16 ボリューム（`discord_forum_todo_postgres-data`）は 18 では再利用できません。メジャーバージョンをまたぐインプレース起動はできません。
 
 1. 16 のコンテナがまだ動いているうちにダンプします。
 
@@ -99,6 +102,32 @@ docker volume rm discord_forum_todo_postgres-data
 docker compose -f docker/docker-compose.yml up -d
 docker exec -i discord_forum_todo-postgres-1 psql -U bot -d discord_forum_todo < backup.sql
 ```
+
+### PostgreSQL 18 から 19 へ
+
+ボリュームのマウント先は `/var/lib/postgresql` のままです。Postgres 19 は `/var/lib/postgresql/18/docker` を開きません。このディレクトリがボリュームに残っていると、`postgres:19-alpine` は終了し、新しいクラスタも作りません。
+
+1. 18 のコンテナがまだ動いているうちにダンプします。
+
+```bash
+docker exec -t discord_forum_todo-postgres-1 pg_dump -U bot -d discord_forum_todo > backup.sql
+```
+
+2. スタックを止め、ダンプを確認してから古いボリュームを削除します。`18/docker` を残すと 19 は起動しません。開発用スタックのボリューム名は `discord_forum_todo_postgres-data` ではなく `discord_forum_todo_dev_postgres-dev-data` です。
+
+```bash
+docker compose -f docker/docker-compose.yml down
+docker volume rm discord_forum_todo_postgres-data
+```
+
+3. 19 で起動し、リストアします。既定の `standard_conforming_strings = on` で取ったダンプは 19 に読み込めます。
+
+```bash
+docker compose -f docker/docker-compose.yml up -d
+docker exec -i discord_forum_todo-postgres-1 psql -U bot -d discord_forum_todo < backup.sql
+```
+
+もう一つの経路は `pg_upgrade` です。両方のメジャーバージョンと、同じ `/var/lib/postgresql` マウントが必要です。このガイドが使う手順はダンプとリストアです。
 
 ## 7. ログとメトリクス
 
